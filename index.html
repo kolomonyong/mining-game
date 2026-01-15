@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minister Mining Run</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', sans-serif; background: #333; }
+        #game-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        
+        /* UI Overlays */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; user-select: none; }
+        .hud-text { position: absolute; color: white; font-weight: bold; text-shadow: 2px 2px 0 #000; }
+        #score-display { top: 20px; left: 20px; font-size: 24px; }
+        #lives-display { top: 20px; right: 20px; font-size: 24px; color: #ff4444; }
+        #status-display { bottom: 20px; left: 20px; font-size: 14px; color: #ffff00; }
+        
+        /* Interactive Screens */
+        .screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.7);
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            pointer-events: auto; color: white; text-align: center;
+            z-index: 10;
+        }
+        h1 { font-size: 48px; margin: 0 0 20px 0; color: #ffd700; text-shadow: 0 0 10px #ffaa00; }
+        p { font-size: 18px; max-width: 600px; line-height: 1.5; }
+        button {
+            margin-top: 30px; padding: 15px 40px; font-size: 24px;
+            background: #28a745; color: white; border: none; border-radius: 5px;
+            cursor: pointer; box-shadow: 0 5px 0 #218838; transition: transform 0.1s;
+        }
+        button:active { transform: translateY(4px); box-shadow: 0 1px 0 #218838; }
+        
+        #video-feed {
+            position: absolute; bottom: 20px; right: 20px; width: 160px; height: 120px;
+            border: 2px solid white; transform: scaleX(-1); opacity: 0.8; z-index: 5;
+            background: black;
+        }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+    <div id="game-container"></div>
+    <video id="input-video" class="hidden" playsinline></video>
+    <canvas id="video-feed"></canvas>
+    
+    <!-- Audio Elements -->
+    <audio id="bg-music" loop preload="auto"></audio>
+    <audio id="collect-sound" preload="auto"></audio>
+    <audio id="death-sound" loop preload="auto"></audio>
+    
+    <div id="ui-layer">
+        <div id="score-display">Minerals Value: $0 M</div>
+        <div id="lives-display">Approval: ❤❤❤</div>
+        <div id="status-display">Initializing AI...</div>
+    </div>
+    <div id="start-screen" class="screen">
+        <h1>MINISTER MINING RUN</h1>
+        <p>Your goal is to collect <b>Minerals (Nickel/Gold)</b> and avoid <b>Boulders</b>.</p>
+        <p>Use your <b>Hand (Index Finger)</b> to move left/right.</p>
+        <p><i>If camera fails, use Mouse.</i></p>
+        <p>Created with love by Irfan Fauzan Rahman </p>
+        <button id="start-btn">Start Inspection</button>
+    </div>
+    <div id="game-over-screen" class="screen hidden">
+        <h1 style="color: #ff4444">RESIGNATION!</h1>
+        <p id="final-score">Final Value: $0 M</p>
+        <p>The inspection has been terminated due to safety concerns.</p>
+        <button id="restart-btn">Re-appoint Minister</button>
+    </div>
+    <script type="module">
+        import * as THREE from 'https://cdn.skypack.dev/three@0.136.0';
+        
+        // Configuration
+        const CONFIG = {
+            laneWidth: 2.5,
+            speed: 0.25,
+            speedIncrement: 0.0001,
+            spawnRate: 40, // Frames between spawns
+            colors: {
+                sky: 0x87CEEB,
+                fog: 0xaaccff,
+                ground: 0x3d3d3d
+            }
+        };
+        // State
+        let state = {
+            isPlaying: false,
+            score: 0,
+            lives: 3,
+            frame: 0,
+            speed: CONFIG.speed,
+            inputX: 0, // -1 to 1
+            inputType: 'MOUSE' // 'HAND' or 'MOUSE'
+        };
+        // --- THREE.JS SETUP ---
+        const container = document.getElementById('game-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(CONFIG.colors.sky);
+        scene.fog = new THREE.Fog(CONFIG.colors.fog, 10, 50);
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(0, 3, 6);
+        camera.lookAt(0, 0, -5);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        container.appendChild(renderer.domElement);
+        // Lights
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 20, 10);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+        // Ground (Infinite scrolling illusion handled by moving objects, ground is static)
+        const groundGeo = new THREE.PlaneGeometry(100, 200);
+        const groundMat = new THREE.MeshStandardMaterial({ 
+            color: CONFIG.colors.ground,
+            roughness: 0.8 
+        });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.position.z = -50;
+        scene.add(ground);
+        // Lane markings
+        const lineGeo = new THREE.PlaneGeometry(0.2, 200);
+        const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const lineLeft = new THREE.Mesh(lineGeo, lineMat);
+        lineLeft.rotation.x = -Math.PI / 2;
+        lineLeft.position.set(-CONFIG.laneWidth/2 - 0.7, 0.01, -50);
+        scene.add(lineLeft);
+        
+        const lineRight = new THREE.Mesh(lineGeo, lineMat);
+        lineRight.rotation.x = -Math.PI / 2;
+        lineRight.position.set(CONFIG.laneWidth/2 + 0.7, 0.01, -50);
+        scene.add(lineRight);
+        // --- CHARACTER: THE MINISTER ---
+        const playerGroup = new THREE.Group();
+        scene.add(playerGroup);
+        function createMinister() {
+            const minister = new THREE.Group();
+            // Suit Body
+            const bodyGeo = new THREE.BoxGeometry(0.8, 1.0, 0.5);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a }); // Dark suit
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.position.y = 0.5;
+            body.castShadow = true;
+            minister.add(body);
+            // Shirt (White patch)
+            const shirtGeo = new THREE.PlaneGeometry(0.3, 0.6);
+            const shirtMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            const shirt = new THREE.Mesh(shirtGeo, shirtMat);
+            shirt.position.set(0, 0.6, 0.26);
+            minister.add(shirt);
+            // Yellow Tie (Golkar/Party symbol)
+            const tieGeo = new THREE.PlaneGeometry(0.1, 0.5);
+            const tieMat = new THREE.MeshBasicMaterial({ color: 0xffd700 });
+            const tie = new THREE.Mesh(tieGeo, tieMat);
+            tie.position.set(0, 0.55, 0.27);
+            minister.add(tie);
+            // Head
+            const headGeo = new THREE.SphereGeometry(0.35, 16, 16);
+            const headMat = new THREE.MeshStandardMaterial({ color: 0xd2a679 }); // Skin tone
+            const head = new THREE.Mesh(headGeo, headMat);
+            head.position.y = 1.2;
+            minister.add(head);
+            // Safety Helmet (Mining Theme)
+            const helmGeo = new THREE.SphereGeometry(0.36, 16, 16, 0, Math.PI * 2, 0, Math.PI / 2);
+            const helmMat = new THREE.MeshStandardMaterial({ color: 0xffcc00, roughness: 0.3, metalness: 0.1 });
+            const helmet = new THREE.Mesh(helmGeo, helmMat);
+            helmet.position.y = 1.35;
+            helmet.scale.set(1.1, 0.8, 1.1);
+            minister.add(helmet);
+            // Helmet Rim
+            const rimGeo = new THREE.TorusGeometry(0.36, 0.05, 8, 20);
+            const rim = new THREE.Mesh(rimGeo, helmMat);
+            rim.rotation.x = Math.PI / 2;
+            rim.position.y = 1.35;
+            minister.add(rim);
+            return minister;
+        }
+        const playerMesh = createMinister();
+        playerGroup.add(playerMesh);
+        // --- GAME OBJECTS FACTORY ---
+        const objects = []; // Holds obstacles and collectibles
+        const scenery = []; // Holds trees/decoration
+        function createMineral(type) {
+            // Type 0: Gold, Type 1: Nickel
+            const geo = type === 0 ? new THREE.IcosahedronGeometry(0.4, 0) : new THREE.DodecahedronGeometry(0.4, 0);
+            const color = type === 0 ? 0xffd700 : 0xaaaaaa; // Gold vs Grey
+            const mat = new THREE.MeshStandardMaterial({ 
+                color: color, 
+                metalness: 0.8, 
+                roughness: 0.2,
+                emissive: color,
+                emissiveIntensity: 0.2
+            });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.castShadow = true;
+            mesh.userData = { type: 'mineral', value: type === 0 ? 100 : 50, rotate: true };
+            return mesh;
+        }
+        function createObstacle() {
+            // Jagged Rock/Boulder
+            const geo = new THREE.DodecahedronGeometry(0.5, 0);
+            const mat = new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.9 });
+            const mesh = new THREE.Mesh(geo, mat);
+            
+            // Random distortion for rock look
+            const positionAttribute = geo.getAttribute('position');
+            for ( let i = 0; i < positionAttribute.count; i ++ ) {
+                positionAttribute.setXYZ(
+                    i, 
+                    positionAttribute.getX(i) + (Math.random() - 0.5) * 0.2,
+                    positionAttribute.getY(i) + (Math.random() - 0.5) * 0.2,
+                    positionAttribute.getZ(i) + (Math.random() - 0.5) * 0.2
+                );
+            }
+            geo.computeVertexNormals();
+            mesh.scale.set(1.5, 1.5, 1.5);
+            mesh.castShadow = true;
+            mesh.userData = { type: 'obstacle' };
+            return mesh;
+        }
+        function spawnObject() {
+            if (!state.isPlaying) return;
+            // Pick a lane: -1 (Left), 0 (Center), 1 (Right)
+            const laneIndex = Math.floor(Math.random() * 3) - 1; 
+            const xPos = laneIndex * CONFIG.laneWidth;
+            
+            const isObstacle = Math.random() > 0.6; // 40% chance of mineral
+            
+            let obj;
+            if (isObstacle) {
+                obj = createObstacle();
+                obj.position.set(xPos, 0.5, -60);
+            } else {
+                const mineralType = Math.random() > 0.7 ? 0 : 1; // Rare gold, common nickel
+                obj = createMineral(mineralType);
+                obj.position.set(xPos, 0.8, -60);
+            }
+            scene.add(obj);
+            objects.push(obj);
+        }
+        function createTree() {
+            const tree = new THREE.Group();
+            
+            const trunkGeo = new THREE.CylinderGeometry(0.2, 0.3, 1.5);
+            const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8B4513 });
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            trunk.position.y = 0.75;
+            tree.add(trunk);
+            const leavesGeo = new THREE.DodecahedronGeometry(1.0);
+            const leavesMat = new THREE.MeshStandardMaterial({ color: 0x228b22 });
+            const leaves = new THREE.Mesh(leavesGeo, leavesMat);
+            leaves.position.y = 2;
+            tree.add(leaves);
+            return tree;
+        }
+        function spawnScenery() {
+            if (Math.random() > 0.1) return; // limit density
+            const side = Math.random() > 0.5 ? 1 : -1;
+            const xPos = side * (5 + Math.random() * 10);
+            const tree = createTree();
+            tree.position.set(xPos, 0, -60);
+            scene.add(tree);
+            scenery.push(tree);
+        }
+        // --- GAME LOGIC ---
+        function updatePhysics() {
+            // Speed up
+            state.speed += CONFIG.speedIncrement;
+            // Move Player (Lateral) with smoothing
+            // inputX is -1 (left) to 1 (right)
+            // Map inputX to lane position (-2.5 to 2.5)
+            const targetX = state.inputX * 3.5; 
+            playerGroup.position.x += (targetX - playerGroup.position.x) * 0.15;
+            
+            // Player Bobbing
+            playerMesh.position.y = Math.sin(Date.now() * 0.015) * 0.1;
+            // Move Objects
+            for (let i = objects.length - 1; i >= 0; i--) {
+                const obj = objects[i];
+                obj.position.z += state.speed;
+                // Rotate Minerals
+                if (obj.userData.rotate) {
+                    obj.rotation.y += 0.05;
+                    obj.rotation.z += 0.02;
+                }
+                // Collision Detection
+                // Simple box distance check
+                const dx = Math.abs(obj.position.x - playerGroup.position.x);
+                const dz = Math.abs(obj.position.z - playerGroup.position.z);
+                if (dz < 1.0 && dx < 0.8) {
+                    handleCollision(obj, i);
+                }
+                // Cleanup
+                if (obj.position.z > 10) {
+                    scene.remove(obj);
+                    objects.splice(i, 1);
+                }
+            }
+            // Move Scenery
+            for (let i = scenery.length - 1; i >= 0; i--) {
+                const item = scenery[i];
+                item.position.z += state.speed;
+                if (item.position.z > 10) {
+                    scene.remove(item);
+                    scenery.splice(i, 1);
+                }
+            }
+        }
+        function handleCollision(obj, index) {
+            if (obj.userData.type === 'obstacle') {
+                // Hit Rock
+                state.lives--;
+                updateHUD();
+                
+                // Play hit sound
+                hitSound.currentTime = 0;
+                hitSound.play().catch(e => console.log('Hit sound failed:', e));
+                
+                // Flash red
+                document.getElementById('ui-layer').style.backgroundColor = 'rgba(255,0,0,0.3)';
+                setTimeout(() => document.getElementById('ui-layer').style.backgroundColor = 'transparent', 100);
+                scene.remove(obj);
+                objects.splice(index, 1);
+                if (state.lives <= 0) gameOver();
+            } else if (obj.userData.type === 'mineral') {
+                // Hit Mineral
+                state.score += obj.userData.value;
+                updateHUD();
+                
+                // Play collect sound
+                collectSound.currentTime = 0;
+                collectSound.play().catch(e => console.log('Collect sound failed:', e));
+                
+                scene.remove(obj);
+                objects.splice(index, 1);
+            }
+        }
+        function updateHUD() {
+            document.getElementById('score-display').innerText = `Minerals Value: $${state.score} M`;
+            let hearts = "";
+            for(let i=0; i<state.lives; i++) hearts += "❤";
+            document.getElementById('lives-display').innerText = `Approval: ${hearts}`;
+        }
+        function gameOver() {
+            state.isPlaying = false;
+            document.getElementById('game-over-screen').classList.remove('hidden');
+            document.getElementById('final-score').innerText = `Final Value: $${state.score} M`;
+            
+            // Stop background music and play death sound
+            bgMusic.pause();
+            bgMusic.currentTime = 0;
+            deathSound.currentTime = 0;
+            deathSound.play().catch(e => console.log('Death sound failed:', e));
+        }
+        function resetGame() {
+            // Clear objects
+            objects.forEach(o => scene.remove(o));
+            objects.length = 0;
+            scenery.forEach(o => scene.remove(o));
+            scenery.length = 0;
+            state.score = 0;
+            state.lives = 3;
+            state.speed = 0.25;
+            state.isPlaying = true;
+            
+            updateHUD();
+            document.getElementById('game-over-screen').classList.add('hidden');
+            document.getElementById('start-screen').classList.add('hidden');
+            
+            // Stop death sound and start background music
+            deathSound.pause();
+            deathSound.currentTime = 0;
+            bgMusic.currentTime = 0;
+            bgMusic.play().catch(e => {
+                console.log('Background music failed:', e);
+                // Retry on next user interaction
+                document.addEventListener('click', () => {
+                    bgMusic.play().catch(err => console.log('Retry failed:', err));
+                }, { once: true });
+            });
+        }
+        // --- RENDER LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+            if (state.isPlaying) {
+                state.frame++;
+                if (state.frame % CONFIG.spawnRate === 0) spawnObject();
+                spawnScenery();
+                updatePhysics();
+            }
+            renderer.render(scene, camera);
+        }
+        animate();
+        // --- INPUT SYSTEM (MediaPipe + Mouse) ---
+        
+        // 1. Mouse Fallback (Always active as backup)
+        window.addEventListener('mousemove', (e) => {
+            // Always allow mouse input, hand tracking will override if active
+            // Normalize -1 to 1
+            state.inputX = (e.clientX / window.innerWidth) * 2 - 1;
+        });
+        // 2. MediaPipe Integration
+        const videoElement = document.getElementById('input-video');
+        const canvasElement = document.getElementById('video-feed');
+        const canvasCtx = canvasElement.getContext('2d');
+        const statusDisplay = document.getElementById('status-display');
+        
+        // Audio Elements
+        const bgMusic = document.getElementById('bg-music');
+        const collectSound = document.getElementById('collect-sound');
+        const deathSound = document.getElementById('death-sound');
+        const hitSound = new Audio('https://files.catbox.moe/d9mxla.mp3'); // Hit boulder sound
+        
+        // Set audio sources to Catbox hosted files
+        bgMusic.src = 'https://files.catbox.moe/54hx6q.mp3';
+        collectSound.src = 'https://files.catbox.moe/irr4v5.mp3';
+        deathSound.src = 'https://files.catbox.moe/veer2v.mp3';
+        
+        // Set volumes
+        bgMusic.volume = 0.5;
+        collectSound.volume = 0.7;
+        deathSound.volume = 0.5;
+        hitSound.volume = 0.6;
+        async function setupCamera() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                statusDisplay.innerText = "Camera not supported. Using Mouse.";
+                return;
+            }
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } });
+                videoElement.srcObject = stream;
+                await new Promise(resolve => videoElement.onloadedmetadata = resolve);
+                videoElement.play();
+                statusDisplay.innerText = "Camera Active. Loading AI...";
+                return true;
+            } catch (err) {
+                console.error(err);
+                statusDisplay.innerText = "Camera denied. Using Mouse.";
+                return false;
+            }
+        }
+        async function initMediaPipe() {
+            // Dynamically load MediaPipe script
+            const script = document.createElement('script');
+            script.src = "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js";
+            script.crossOrigin = "anonymous";
+            
+            script.onload = async () => {
+                statusDisplay.innerText = "AI Loaded. Initializing...";
+                
+                const hands = new window.Hands({locateFile: (file) => {
+                    return `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`;
+                }});
+                hands.setOptions({
+                    maxNumHands: 1,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+                hands.onResults(onResults);
+                const cameraUtils = new Camera(videoElement, {
+                    onFrame: async () => {
+                        if (videoElement.videoWidth > 0) {
+                            await hands.send({image: videoElement});
+                        }
+                    },
+                    width: 320,
+                    height: 240
+                });
+                cameraUtils.start();
+                state.inputType = 'HAND'; // Switch to hand mode
+                statusDisplay.innerText = "System: AI Tracking Active";
+            };
+            
+            script.onerror = () => {
+                statusDisplay.innerText = "AI Load Failed. Using Mouse.";
+            };
+            document.body.appendChild(script);
+        }
+        // Note: The Camera Utils from MediaPipe are also external. 
+        // We will implement a simple loop instead of loading another library to keep it cleaner.
+        async function manualCameraLoop(hands) {
+            if(videoElement.readyState >= 2) {
+                await hands.send({image: videoElement});
+            }
+            requestAnimationFrame(() => manualCameraLoop(hands));
+        }
+        // Revised Init that doesn't rely on the Camera utils script
+        async function initMediaPipeManual() {
+            const script = document.createElement('script');
+            script.src = "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js";
+            script.onload = async () => {
+                const hands = new window.Hands({locateFile: (file) => {
+                    return `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`;
+                }});
+                hands.setOptions({
+                    maxNumHands: 1,
+                    modelComplexity: 0, // 0 is faster
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+                hands.onResults(onResults);
+                
+                // Start processing loop
+                const process = async () => {
+                    if (videoElement.videoWidth > 0 && !videoElement.paused) {
+                        await hands.send({image: videoElement});
+                    }
+                    if (state.isPlaying || !document.getElementById('start-screen').classList.contains('hidden')) {
+                         requestAnimationFrame(process);
+                    } else {
+                        setTimeout(process, 500); // Check less often when game over
+                    }
+                };
+                process();
+                statusDisplay.innerText = "System: AI Tracking Active";
+            };
+            document.body.appendChild(script);
+        }
+        function onResults(results) {
+            // Draw Feedback
+            canvasElement.width = videoElement.videoWidth;
+            canvasElement.height = videoElement.videoHeight;
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+            
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Draw skeleton
+                drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 2});
+                drawLandmarks(canvasCtx, landmarks, {color: '#FF0000', lineWidth: 1});
+                // Control logic: Index Finger Tip is landmark 8
+                const indexTip = landmarks[8];
+                
+                // MediaPipe x is 0 (left) to 1 (right)
+                // We flip it because camera is mirrored usually, but ThreeJS logic matches
+                // x: 0 (left of screen) -> x: 1 (right of screen)
+                // We need -1 to 1
+                
+                // Sensitivity adjustment: Map 0.2-0.8 range to full screen to make it easier
+                let x = indexTip.x;
+                x = (x - 0.5) * 2.5; // Gain
+                // Clamp
+                if (x > 1) x = 1;
+                if (x < -1) x = -1;
+                
+                state.inputX = -x; // Invert because webcam is mirrored
+                state.inputType = 'HAND'; // Mark that hand is active
+            } else {
+                // No hand detected, keep using mouse input
+                state.inputType = 'MOUSE';
+            }
+            canvasCtx.restore();
+        }
+        // Helper functions for drawing (simplified version of MP drawing utils)
+        const HAND_CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+        function drawConnectors(ctx, landmarks, connections, style) {
+            ctx.strokeStyle = style.color;
+            ctx.lineWidth = style.lineWidth;
+            for (const conn of connections) {
+                const p1 = landmarks[conn[0]];
+                const p2 = landmarks[conn[1]];
+                ctx.beginPath();
+                ctx.moveTo(p1.x * ctx.canvas.width, p1.y * ctx.canvas.height);
+                ctx.lineTo(p2.x * ctx.canvas.width, p2.y * ctx.canvas.height);
+                ctx.stroke();
+            }
+        }
+        function drawLandmarks(ctx, landmarks, style) {
+            ctx.fillStyle = style.color;
+            for (const lm of landmarks) {
+                ctx.beginPath();
+                ctx.arc(lm.x * ctx.canvas.width, lm.y * ctx.canvas.height, 2, 0, 2 * Math.PI);
+                ctx.fill();
+            }
+        }
+        // --- EVENTS ---
+        document.getElementById('start-btn').addEventListener('click', () => {
+            resetGame();
+        });
+        document.getElementById('restart-btn').addEventListener('click', () => {
+            resetGame();
+        });
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+        // Initialize
+        (async function boot() {
+            const hasCam = await setupCamera();
+            if (hasCam) {
+                initMediaPipeManual();
+            }
+        })();
+    </script>
+</body>
+</html>
